@@ -1,6 +1,8 @@
 .env
-*.pem
-*.key
-node_modules/
+.venv/
+venv/
 __pycache__/
+*.pyc
 .DS_Store
+data/
+IndieTrust_Launch_Readiness_Report.md
