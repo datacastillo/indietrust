@@ -1,0 +1,28 @@
+[Unit]
+Description=IndieTrust — Responsible AI & IP Management
+After=network.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/home/ec2-user/indietrust
+ExecStart=/home/ec2-user/indietrust/.venv/bin/streamlit run app.py
+Restart=on-failure
+RestartSec=5
+
+# Variables de entorno de producción
+Environment=USE_AWS=true
+Environment=AWS_REGION=us-east-2
+Environment=BEDROCK_MODEL_ID=anthropic.claude-haiku-4-5-20251001-v1:0
+Environment=INDIETRUST_S3_BUCKET=indietrust-evidences-221039325530
+Environment=DDB_ASSETS_TABLE=IndieTrust_Assets
+Environment=DDB_ANALYSES_TABLE=IndieTrust_Analyses
+Environment=DDB_REVIEWS_TABLE=IndieTrust_Reviews
+
+# Logs a journald (ver con: journalctl -u indietrust -f)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=indietrust
+
+[Install]
+WantedBy=multi-user.target

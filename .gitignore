@@ -6,3 +6,4 @@ __pycache__/
 .DS_Store
 data/
 IndieTrust_Launch_Readiness_Report.md
+start.sh

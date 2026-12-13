@@ -21,8 +21,8 @@ from backend.governance import (
 )
 
 USE_AWS = os.getenv("USE_AWS", "false").lower() == "true"
-AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
-BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "anthropic.claude-3-haiku-20240307-v1:0")
+AWS_REGION = os.getenv("AWS_REGION", "us-east-2")
+BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "anthropic.claude-haiku-4-5-20251001-v1:0")
 S3_BUCKET = os.getenv("INDIETRUST_S3_BUCKET", "")
 DDB_ASSETS_TABLE = os.getenv("DDB_ASSETS_TABLE", "IndieTrust_Assets")
 DDB_ANALYSES_TABLE = os.getenv("DDB_ANALYSES_TABLE", "IndieTrust_Analyses")
@@ -109,11 +109,25 @@ def read_private_text(s3_key: Optional[str]) -> str:
 # ==============================================================================
 # REPOSITORIOS APPEND-ONLY PARA ASSETS, ANALYSES Y REVIEWS (BR-036)
 # ==============================================================================
+def _ddb_scan_all(table_name: str) -> List[Dict[str, Any]]:
+    """Pagina automáticamente sobre DynamoDB hasta agotar LastEvaluatedKey."""
+    ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
+    table = ddb.Table(table_name)
+    items: List[Dict[str, Any]] = []
+    kwargs: Dict[str, Any] = {}
+    while True:
+        response = table.scan(**kwargs)
+        items.extend(response.get("Items", []))
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        kwargs["ExclusiveStartKey"] = last_key
+    return items
+
+
 def list_assets() -> List[Dict[str, Any]]:
     if USE_AWS:
-        ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
-        table = ddb.Table(DDB_ASSETS_TABLE)
-        items = table.scan().get("Items", [])
+        items = _ddb_scan_all(DDB_ASSETS_TABLE)
         return sorted(items, key=lambda x: x.get("created_at", ""), reverse=True)
     db = _load_local_db()
     items = list(db["assets"].values())
@@ -141,8 +155,7 @@ def upsert_asset(asset: Dict[str, Any]) -> Dict[str, Any]:
 
 def list_analyses(asset_id: Optional[str] = None) -> List[Dict[str, Any]]:
     if USE_AWS:
-        ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
-        items = ddb.Table(DDB_ANALYSES_TABLE).scan().get("Items", [])
+        items = _ddb_scan_all(DDB_ANALYSES_TABLE)
     else:
         items = _load_local_db().get("analyses", [])
     if asset_id:
@@ -173,8 +186,7 @@ def insert_analysis(analysis: Dict[str, Any]) -> Dict[str, Any]:
 
 def list_reviews(asset_id: Optional[str] = None) -> List[Dict[str, Any]]:
     if USE_AWS:
-        ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
-        items = ddb.Table(DDB_REVIEWS_TABLE).scan().get("Items", [])
+        items = _ddb_scan_all(DDB_REVIEWS_TABLE)
     else:
         items = _load_local_db().get("reviews", [])
     if asset_id:
