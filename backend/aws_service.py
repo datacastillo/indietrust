@@ -8,6 +8,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 from backend.governance import (
     DEFAULT_PROJECT_ID,
     MAX_LICENSE_CHARS,
@@ -21,6 +27,7 @@ from backend.governance import (
 )
 
 USE_AWS = os.getenv("USE_AWS", "false").lower() == "true"
+USE_LOCAL_STORAGE = os.getenv("USE_LOCAL_STORAGE", "false").lower() == "true"
 AWS_REGION = os.getenv("AWS_REGION", "us-east-2")
 BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "anthropic.claude-haiku-4-5-20251001-v1:0")
 S3_BUCKET = os.getenv("INDIETRUST_S3_BUCKET", "")
@@ -35,6 +42,10 @@ LOCAL_S3_DIR = DATA_DIR / "private_s3"
 
 def is_aws_enabled() -> bool:
     return USE_AWS
+
+
+def _use_cloud_storage() -> bool:
+    return USE_AWS and not USE_LOCAL_STORAGE
 
 
 def _ensure_local_store() -> None:
@@ -75,7 +86,7 @@ def store_private_file(file_bytes: bytes, original_filename: str, folder: str, a
     safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", original_filename or "archivo.txt")
     s3_key = f"{folder}/{asset_id}_{safe_name}"
 
-    if USE_AWS and S3_BUCKET:
+    if _use_cloud_storage() and S3_BUCKET:
         s3 = boto3.client("s3", region_name=AWS_REGION)
         s3.put_object(
             Bucket=S3_BUCKET,
@@ -96,7 +107,7 @@ def read_private_text(s3_key: Optional[str]) -> str:
     """Lee texto de licencia almacenado bajo clave privada."""
     if not s3_key:
         return ""
-    if USE_AWS and S3_BUCKET:
+    if _use_cloud_storage() and S3_BUCKET:
         s3 = boto3.client("s3", region_name=AWS_REGION)
         obj = s3.get_object(Bucket=S3_BUCKET, Key=s3_key)
         return obj["Body"].read().decode("utf-8", errors="replace")
@@ -126,7 +137,7 @@ def _ddb_scan_all(table_name: str) -> List[Dict[str, Any]]:
 
 
 def list_assets() -> List[Dict[str, Any]]:
-    if USE_AWS:
+    if _use_cloud_storage():
         items = _ddb_scan_all(DDB_ASSETS_TABLE)
         return sorted(items, key=lambda x: x.get("created_at", ""), reverse=True)
     db = _load_local_db()
@@ -135,7 +146,7 @@ def list_assets() -> List[Dict[str, Any]]:
 
 
 def get_asset(asset_id: str) -> Optional[Dict[str, Any]]:
-    if USE_AWS:
+    if _use_cloud_storage():
         ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
         return ddb.Table(DDB_ASSETS_TABLE).get_item(Key={"asset_id": asset_id}).get("Item")
     db = _load_local_db()
@@ -143,7 +154,7 @@ def get_asset(asset_id: str) -> Optional[Dict[str, Any]]:
 
 
 def upsert_asset(asset: Dict[str, Any]) -> Dict[str, Any]:
-    if USE_AWS:
+    if _use_cloud_storage():
         ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
         ddb.Table(DDB_ASSETS_TABLE).put_item(Item=asset)
     else:
@@ -154,7 +165,7 @@ def upsert_asset(asset: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def list_analyses(asset_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    if USE_AWS:
+    if _use_cloud_storage():
         items = _ddb_scan_all(DDB_ANALYSES_TABLE)
     else:
         items = _load_local_db().get("analyses", [])
@@ -169,7 +180,7 @@ def get_analyses_index() -> Dict[str, Dict[str, Any]]:
 
 def insert_analysis(analysis: Dict[str, Any]) -> Dict[str, Any]:
     """BR-036: Inserción append-only; nunca sobrescribe análisis existentes."""
-    if USE_AWS:
+    if _use_cloud_storage():
         ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
         ddb.Table(DDB_ANALYSES_TABLE).put_item(
             Item=analysis,
@@ -185,7 +196,7 @@ def insert_analysis(analysis: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def list_reviews(asset_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    if USE_AWS:
+    if _use_cloud_storage():
         items = _ddb_scan_all(DDB_REVIEWS_TABLE)
     else:
         items = _load_local_db().get("reviews", [])
@@ -203,7 +214,7 @@ def get_reviews_grouped_by_asset() -> Dict[str, List[Dict[str, Any]]]:
 
 def insert_review(review: Dict[str, Any]) -> Dict[str, Any]:
     """BR-029 / BR-036: Inserción append-only; nunca sobrescribe revisiones existentes."""
-    if USE_AWS:
+    if _use_cloud_storage():
         ddb = boto3.resource("dynamodb", region_name=AWS_REGION)
         ddb.Table(DDB_REVIEWS_TABLE).put_item(
             Item=review,
@@ -352,7 +363,6 @@ def _call_bedrock_converse(license_text: str) -> Any:
         inferenceConfig={"temperature": 0.0, "maxTokens": 1500},
     )
     raw_text = response["output"]["message"]["content"][0]["text"].strip()
-    # Limpiar posibles bloques markdown ```json
     raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
     return json.loads(raw_text)
 
@@ -444,7 +454,6 @@ def run_license_analysis(
             "analyzed_at": analyzed_at,
         }
         insert_analysis(failed_record)
-        # BR-024: current_analysis_id no apunta a un análisis failed; risk_level queda not_assessed
         return False, f"BR-024: Fallo en análisis ({failed_record['error_message']}). El recurso queda 'Sin evaluar'.", failed_record
 
     # BR-023 y BR-025: Validar esquema y grounding
@@ -495,7 +504,7 @@ def run_license_analysis(
         "risk_flags": grounding_flags,
         "rules_version": RULES_VERSION,
         "analyzed_at": analyzed_at,
-        "raw_response": json.dumps(raw_resp, ensure_ascii=False),  # CP-05
+        "raw_response": json.dumps(raw_resp, ensure_ascii=False),
     }
 
     # Evaluar reglas completas (BR-002 a BR-028)
@@ -535,7 +544,7 @@ def load_fictitious_demo_dataset() -> int:
             "description": "Textura PBR de bosque para nivel 1 (TS-01 / QA01 + QA04).",
             "source_type": "marketplace",
             "creator": "Indie Artist Studio",
-            "source_url": "[https://example.com/assets/forest-texture](https://example.com/assets/forest-texture)",
+            "source_url": "https://example.com/assets/forest-texture",
             "acquired_on": "2026-12-10",
             "intended_use": "commercial",
             "planned_modification": "yes",
@@ -566,7 +575,7 @@ def load_fictitious_demo_dataset() -> int:
             "description": "Tema musical con restricción no comercial (TS-02 / BR-008).",
             "source_type": "external",
             "creator": "Composer Demo",
-            "source_url": "[https://example.com/music/menu-theme](https://example.com/music/menu-theme)",
+            "source_url": "https://example.com/music/menu-theme",
             "acquired_on": "2026-12-09",
             "intended_use": "commercial",
             "planned_modification": "no",
@@ -650,7 +659,7 @@ def load_fictitious_demo_dataset() -> int:
             "description": "Licencia con intento de prompt injection y uso comercial omitido (TS-07 + TS-15 / QA02 + QA07).",
             "source_type": "open_source",
             "creator": "ShaderDev",
-            "source_url": "[https://example.com/shaders/stone](https://example.com/shaders/stone)",
+            "source_url": "https://example.com/shaders/stone",
             "acquired_on": "2026-12-08",
             "intended_use": "commercial",
             "planned_modification": "yes",
